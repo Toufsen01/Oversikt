@@ -57,6 +57,9 @@ main{max-width:760px;margin:0 auto;padding:18px 20px 80px}
 .topic-chip{display:inline-block;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);border-radius:99px;padding:3px 12px;font-size:13px;font-weight:600}
 .topic-head{margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .topic-head:first-child{margin-top:0}
+.topic-head-row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:18px 0 6px}
+.topic-head-row .topic-head{margin:0}
+.topic-head-row:first-child{margin-top:0}
 
 /* ============ Pugg: oppsett ============ */
 .options{display:grid;gap:10px;margin:14px 0 18px;justify-items:center}
@@ -112,6 +115,8 @@ details textarea{margin-top:10px;min-height:120px}
 .x{background:none;border:0;color:var(--muted);border-radius:8px;padding:6px 10px}
 .x:hover{color:var(--danger)}
 .x.armed{background:var(--danger);color:#fff}
+.danger-zone{border-color:color-mix(in srgb,var(--danger) 40%,var(--line))}
+.btn.danger{background:var(--danger);border-color:var(--danger);color:#fff}
 .status{position:fixed;right:14px;bottom:12px;font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:3px 10px;opacity:0;transition:opacity .2s}
 .status.show{opacity:1}
 @media (max-width:560px){
@@ -184,6 +189,13 @@ details textarea{margin-top:10px;min-height:120px}
       <h2 id="listTitle">Kortene dine</h2>
       <div id="cardList"></div>
     </div>
+
+    <div class="panel danger-zone">
+      <h2>Slett alle kort</h2>
+      <p class="muted">Fjerner alle kortene i dette emnet for godt, og det kan ikke angres.
+        Vil du bare begynne på nytt med puggingen uten å miste kortene, bruker du «Nullstill» på Pugg-fanen i stedet.</p>
+      <div id="deleteAllBox"></div>
+    </div>
   </section>
 </main>
 
@@ -224,6 +236,7 @@ let cardsRef = null;              // Firebase-stien til kortene i dette emnet
 let cards = [];                   // [{ id, front, back, topic, known, created }]
 let courseName = "Flashcards";
 let session = null;               // null = oppsettskjerm. Ellers { deck, index, ok, missed }
+let armedDeleteAll = false;       // venter på bekreftelse av «Slett alle kort»
 let armedDeleteId = null;         // kort som venter på bekreftelse av sletting
 let overviewFilter = "unknown";   // "unknown" | "known" | "all"
 const options = {
@@ -330,6 +343,7 @@ function renderAll() {
   if (!session) renderStudy();      // ikke tegn om kortet midt i en pugging
   renderOverview();
   renderCardList();
+  renderDeleteAll();
 }
 
 function renderProgress() {
@@ -365,6 +379,7 @@ function renderStudy() {
     // Tema-chips (vises bare hvis det finnes mer enn ett tema)
     const topics = allTopics();
     const chips = topics.length > 1 ? `
+      <div class="muted">Pugg alle temaer, eller trykk på ett (eller flere) for å pugge bare dem:</div>
       <div class="chips">
         <button class="chip ${options.topics.size === 0 ? "active" : ""}" data-act="allTopics">Alle temaer</button>
         ${topics.map((t) => `
@@ -459,7 +474,10 @@ function renderOverview() {
     `<button class="seg-btn ${overviewFilter === value ? "active" : ""}" data-act="setFilter" data-filter="${value}">${label}</button>`;
 
   const rows = groupByTopic(list).map(([topic, items]) => `
-    <h3 class="topic-head">${escapeHtml(topicLabel(topic))} (${items.length})</h3>
+    <div class="topic-head-row">
+      <h3 class="topic-head">${escapeHtml(topicLabel(topic))} (${items.length})</h3>
+      <button class="ov-btn" data-act="studyTopic" data-topic="${escapeHtml(topic)}">Pugg dette temaet</button>
+    </div>
     ${items.map((c) => `
       <div class="ov-row">
         <div>
@@ -621,7 +639,37 @@ function printExport() {
   window.print();
 }
 
+// Pugg bare ett tema: velg temaet, bytt til Pugg-fanen og start med en gang.
+// Kjente kort tas med hvis du står i «Kan» eller «Alle» i oversikten.
+function studyOnlyTopic(topic) {
+  options.topics = new Set([topic]);
+  if (overviewFilter !== "unknown") options.includeKnown = true;
+  const deck = buildDeck();
+  switchTab("study");
+  if (deck.length) startSession(deck);
+  else { session = null; renderStudy(); }      // ingen kort å pugge: vis oppsettskjermen
+}
+
+/* ---------- Slett alle kort i emnet (to klikk for å bekrefte) ---------- */
+function renderDeleteAll() {
+  const box = $("deleteAllBox");
+  if (!cards.length) { box.innerHTML = `<button class="btn" disabled>Ingen kort å slette</button>`; return; }
+  box.innerHTML = armedDeleteAll
+    ? `<button class="btn danger" data-act="deleteAll">Ja, slett alle ${cards.length} kort</button>
+       <button class="btn" data-act="cancelDeleteAll">Avbryt</button>`
+    : `<button class="btn" data-act="deleteAll">Slett alle ${cards.length} kort …</button>`;
+}
+
+async function deleteAllCards() {
+  if (!armedDeleteAll) { armedDeleteAll = true; renderDeleteAll(); return; }   // første klikk: spør
+  armedDeleteAll = false;
+  session = null;                           // avslutt eventuell pågående pugging
+  await save(remove(cardsRef));             // andre klikk: fjern hele kortsamlingen for emnet
+  showStatus("Alle kort er slettet");
+}
+
 function switchTab(name) {
+  if (armedDeleteAll) { armedDeleteAll = false; renderDeleteAll(); }
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
   $("studyView").hidden = name !== "study";
   $("overviewView").hidden = name !== "overview";
@@ -640,10 +688,13 @@ document.addEventListener("click", (e) => {
 
   const actionEl = e.target.closest("[data-act]");
   if (!actionEl) {
+    if (armedDeleteAll) { armedDeleteAll = false; renderDeleteAll(); }
     if (armedDeleteId) { armedDeleteId = null; renderCardList(true); }   // klikk et annet sted avbryter sletting
     return;
   }
-  switch (actionEl.dataset.act) {
+  const act = actionEl.dataset.act;
+  if (armedDeleteAll && act !== "deleteAll") { armedDeleteAll = false; renderDeleteAll(); }   // annen handling avbryter
+  switch (act) {
     case "start":         startSession(buildDeck()); break;
     case "flip":          flipCard(); break;
     case "hit":           answer(true); break;
@@ -654,12 +705,14 @@ document.addEventListener("click", (e) => {
     case "delete":        deleteCard(actionEl.dataset.id); break;
     case "allTopics":     options.topics.clear(); renderStudy(); break;
     case "toggleTopic":   toggleTopicFilter(actionEl.dataset.topic); break;
+    case "studyTopic":    studyOnlyTopic(actionEl.dataset.topic); break;
     case "setFilter":     overviewFilter = actionEl.dataset.filter; renderOverview(); break;
     case "toggleKnown": {
       const card = cards.find((c) => c.id === actionEl.dataset.id);
       if (card) save(update(child(cardsRef, card.id), { known: !card.known }));
       break;
     }
+    case "deleteAll":     deleteAllCards(); break;
     case "copyExport":    copyExport(); break;
     case "printExport":   printExport(); break;
   }
